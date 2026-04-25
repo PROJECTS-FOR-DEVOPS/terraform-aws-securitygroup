@@ -1,0 +1,418 @@
+Terraform AWS Security Group Module
+===================================
+
+This document explains the purpose and working of the
+`terraform-aws-securitygroup` module by using the code present in both:
+
+- `terraform-aws-securitygroup`
+- `sg-test`
+
+
+Overview
+--------
+
+`terraform-aws-securitygroup` is a reusable Terraform module that creates
+an AWS Security Group inside a given VPC.
+
+`sg-test` is a test project that consumes this module and passes input
+values such as:
+
+- project name
+- environment
+- security group name
+- description
+- VPC ID
+- common tags
+
+The goal of this design is reusability. Instead of writing the same
+`aws_security_group` resource again and again for each component, we create
+one module and reuse it for MySQL, backend, frontend, bastion, or any
+other application component.
+
+
+Project Explanation
+-------------------
+
+This project is part of a modular Terraform-based AWS infrastructure
+design. Instead of building the complete infrastructure in a single
+Terraform folder, the infrastructure is split into smaller reusable
+projects.
+
+In this approach:
+
+- one project creates the VPC and stores its values in SSM Parameter Store
+- another project creates security groups by reading the VPC ID from SSM
+- later projects can create EC2, RDS, ALB, or other resources by reusing
+  the same security group IDs
+
+The `terraform-aws-securitygroup` repository is the reusable module layer.
+It contains the generic logic for creating a security group.
+
+The `sg-test` directory is the implementation or consumer layer.
+It gives real values to the module and creates a concrete security group
+for a real environment.
+
+In your current setup, the project creates:
+
+- project = `expense`
+- environment = `dev`
+- security group name = `mysql`
+
+So the final AWS resource becomes:
+
+- `expense-dev-mysql`
+
+This project is important because security groups are required almost
+everywhere in AWS infrastructure. EC2 instances, databases, bastion hosts,
+and load balancers all depend on properly designed security groups.
+
+By making security groups a separate reusable module, the project achieves:
+
+- standard naming across environments
+- reusable code for multiple application components
+- cleaner Terraform structure
+- easier maintenance
+- easier scaling when more components are added
+
+This module also fits naturally into the dependency flow of your broader
+Terraform setup:
+
+1. VPC project creates the network.
+2. VPC project stores `vpc_id` in SSM.
+3. `sg-test` reads the `vpc_id`.
+4. This module creates the security group in that VPC.
+5. Other projects can consume the created security group ID.
+
+So this is not just a single Terraform file for creating an SG. It is a
+building block in a larger infrastructure design where each layer depends
+on outputs from the previous layer.
+
+
+What Is a Security Group
+------------------------
+
+A Security Group in AWS acts like a virtual firewall for resources such as:
+
+- EC2 instances
+- RDS databases
+- Load balancers
+
+It controls:
+
+- inbound traffic
+- outbound traffic
+
+Inbound rules decide who can connect to the resource.
+Outbound rules decide where the resource can send traffic.
+
+Security Groups are stateful, which means:
+
+- if inbound traffic is allowed, the response is automatically allowed
+- if outbound traffic is allowed, the return traffic is automatically allowed
+
+
+Module Files
+------------
+
+The `terraform-aws-securitygroup` module contains these files:
+
+- `main.tf`
+- `variables.tf`
+- `locals.tf`
+- `outputs.tf`
+
+The `sg-test` consumer project contains:
+
+- `sg.tf`
+- `variables.tf`
+- `data.tf`
+- `provider.tf`
+- `parameters.tf`
+
+
+How the Module Works
+--------------------
+
+1. Inputs
+
+The module accepts the following input variables from
+`terraform-aws-securitygroup/variables.tf`:
+
+- `project_name`
+- `environment`
+- `sg_name`
+- `sg_description`
+- `vpc_id`
+- `common_tags`
+- `sg_tags`
+
+These inputs make the module flexible and reusable across projects and
+environments.
+
+
+2. Local Value
+
+In `terraform-aws-securitygroup/locals.tf`, the final security group name
+is constructed like this:
+
+`"${var.project_name}-${var.environment}-${var.sg_name}"`
+
+Example:
+
+- project_name = `expense`
+- environment = `dev`
+- sg_name = `mysql`
+
+Final name becomes:
+
+`expense-dev-mysql`
+
+This naming convention keeps resources clear and consistent.
+
+
+3. Security Group Resource
+
+In `terraform-aws-securitygroup/main.tf`, the main resource is:
+
+`resource "aws_security_group" "main"`
+
+This creates the security group with:
+
+- name
+- description
+- VPC association
+- egress rule
+- tags
+
+The resource uses:
+
+- `name = local.sg_final_name`
+- `description = var.sg_description`
+- `vpc_id = var.vpc_id`
+
+So the module does not hardcode any environment-specific value. Everything
+important is passed from the consumer.
+
+
+4. Egress Rule
+
+The module currently defines one egress rule:
+
+- from_port = `0`
+- to_port = `0`
+- protocol = `-1`
+- cidr_blocks = `["0.0.0.0/0"]`
+- ipv6_cidr_blocks = `["::/0"]`
+
+This means:
+
+- outbound traffic is allowed to any destination
+- all ports are allowed
+- all protocols are allowed
+
+This is a common default for many AWS security groups because application
+servers often need outbound connectivity for updates, package downloads, or
+service communication.
+
+Important note:
+
+This module currently creates only the security group and its default
+outbound rule. It does not yet create any inbound rules. Inbound access can
+be added later depending on the use case.
+
+
+5. Tags
+
+The module applies tags using:
+
+- `common_tags`
+- `sg_tags`
+- `Name`
+
+This is done using `merge(...)`.
+
+That helps maintain:
+
+- standard tagging
+- cost tracking
+- environment identification
+- easier AWS resource management
+
+
+6. Output
+
+In `terraform-aws-securitygroup/outputs.tf`, the module returns:
+
+- `sg_id`
+
+This output is useful because other modules or resources can use the
+created security group ID.
+
+Example use cases:
+
+- attach SG to EC2
+- attach SG to RDS
+- store SG ID in Parameter Store
+- use SG in other Terraform projects
+
+
+How `sg-test` Uses the Module
+-----------------------------
+
+The `sg-test` directory acts as a consumer of the module.
+
+In `sg-test/sg.tf`, the module is called as:
+
+- source = `../terraform-aws-securitygroup`
+- project_name = `var.project_name`
+- environment = `var.environment`
+- sg_name = `mysql`
+- sg_description = `Created for MySQL instances in expense dev`
+- vpc_id = `data.aws_ssm_parameter.vpc_id.value`
+- common_tags = `var.common_tags`
+
+This means `sg-test` is using the module to create a MySQL security group
+for the `expense-dev` environment.
+
+
+Values Passed from `sg-test`
+----------------------------
+
+From `sg-test/variables.tf`:
+
+- project_name = `expense`
+- environment = `dev`
+- common_tags:
+  Project = `expense`
+  Environment = `dev`
+  Terraform = `true`
+
+So the final SG name becomes:
+
+`expense-dev-mysql`
+
+
+Using SSM Parameter Store
+-------------------------
+
+In `sg-test/data.tf`, the VPC ID is read from AWS Systems Manager Parameter
+Store:
+
+`data "aws_ssm_parameter" "vpc_id"`
+
+Parameter name:
+
+`/${var.project_name}/${var.environment}/vpc_id`
+
+For this setup, that becomes:
+
+`/expense/dev/vpc_id`
+
+This is a good practice because:
+
+- the VPC ID is not hardcoded
+- multiple projects can reuse shared values
+- Terraform projects stay loosely coupled
+
+Here, the VPC created earlier by the VPC module can store its ID in SSM,
+and this security group module can read that value and create the SG in the
+correct VPC.
+
+
+Provider and Backend
+--------------------
+
+In `sg-test/provider.tf`:
+
+- AWS provider version is `5.84.0`
+- region is `us-east-1`
+- backend is S3
+- state locking uses DynamoDB
+
+This setup supports:
+
+- remote state management
+- team collaboration
+- state locking to avoid concurrent update issues
+
+
+About `parameters.tf`
+---------------------
+
+In `sg-test/parameters.tf`, there is currently a commented-out resource:
+
+`aws_ssm_parameter.mysql_sg_id`
+
+Its purpose is to store the created security group ID in Parameter Store.
+
+If enabled, it would save:
+
+- name = `/${var.project_name}/${var.environment}/mysql_sg_id`
+- value = `module.mysql_sg.sg_id`
+
+This is useful because other projects can later read the SG ID from SSM
+instead of depending directly on this Terraform state.
+
+
+End-to-End Flow
+---------------
+
+The overall flow is:
+
+1. A VPC is already created by a separate Terraform project.
+2. That VPC ID is stored in SSM Parameter Store.
+3. `sg-test` reads the VPC ID from SSM.
+4. `sg-test` calls the `terraform-aws-securitygroup` module.
+5. The module creates a security group in that VPC.
+6. The module returns the security group ID as output.
+7. Optionally, the SG ID can be stored back in SSM for reuse.
+
+
+Why This Module Design Is Good
+------------------------------
+
+This module is useful because it provides:
+
+- reusability
+- standard naming
+- consistent tagging
+- environment-based resource creation
+- easy integration with other Terraform projects
+
+Instead of creating each security group manually, we can call this module
+with different values.
+
+Examples:
+
+- `sg_name = "mysql"`
+- `sg_name = "backend"`
+- `sg_name = "frontend"`
+- `sg_name = "bastion"`
+
+This keeps infrastructure code clean and maintainable.
+
+
+Summary
+-------
+
+`terraform-aws-securitygroup` is a reusable Terraform module that creates
+an AWS security group in a specified VPC.
+
+`sg-test` is the consumer project that tests and uses the module by passing
+real environment values.
+
+Key points:
+
+- module creates one security group
+- final name follows `project-environment-sg_name`
+- outbound traffic is fully allowed by default
+- VPC ID is fetched from SSM Parameter Store
+- SG ID is returned as output
+- design is reusable and easy to extend
+
+This module is a good foundation that can later be enhanced with:
+
+- ingress rules
+- multiple security group rules
+- separate rule resources
+- SSM output publishing
